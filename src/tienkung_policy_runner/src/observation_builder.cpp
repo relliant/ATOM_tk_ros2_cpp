@@ -98,10 +98,14 @@ Eigen::VectorXf postprocess_action(
   const RobotConfig & config)
 {
   require_size(raw_action, config.actions_size, "raw_action");
-  const float raw_action_limit = config.clip_actions / config.action_scale;
-  const auto clipped = raw_action.array().max(-raw_action_limit).min(raw_action_limit);
-  Eigen::VectorXf target =
-    (clipped * config.action_scale).matrix() + map_vector(config.default_dof_pos);
+  Eigen::VectorXf target;
+  if (config.action_clip_enabled) {
+    const float raw_action_limit = config.clip_actions / config.action_scale;
+    const auto clipped = raw_action.array().max(-raw_action_limit).min(raw_action_limit);
+    target = (clipped * config.action_scale).matrix() + map_vector(config.default_dof_pos);
+  } else {
+    target = raw_action * config.action_scale + map_vector(config.default_dof_pos);
+  }
   for (const int index : config.blocked_action_indices) {
     target[index] = config.default_dof_pos[static_cast<std::size_t>(index)];
   }

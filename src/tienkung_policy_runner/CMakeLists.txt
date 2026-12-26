@@ -59,6 +59,8 @@ add_library(${PROJECT_NAME}_core SHARED
   src/policy_runtime.cpp
   src/robot_config.cpp
   src/robot_io.cpp
+  src/supermimic_obs.cpp
+  src/supermimic_state_estimator.cpp
   native/funcsptrans_c_api.cpp
 )
 target_include_directories(${PROJECT_NAME}_core
@@ -130,7 +132,9 @@ if(BUILD_TESTING)
     target_link_libraries(test_policy_core ${PROJECT_NAME}_core)
     target_compile_definitions(test_policy_core PRIVATE
       TEST_ROBOT_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../tienkung_bringup/config/tg22_config.yaml"
-      TEST_WALKER_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../tienkung_bringup/config/walker_config.yaml")
+      TEST_WALKER_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../tienkung_bringup/config/walker_config.yaml"
+      TEST_SUPERMIMIC_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../tienkung_bringup/config/walker_supermimic_config.yaml"
+      TEST_SUPERMIMIC_MANIFEST_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../tienkung_bringup/config/walker_supermimic_manifest.yaml")
   endif()
 endif()
 

@@ -5,9 +5,12 @@
 #include <unordered_map>
 #include <vector>
 
+#include "tienkung_policy_runner/supermimic_state_estimator.hpp"
+
 namespace tienkung_policy_runner {
 
 struct ObservationConfig {
+  std::string mode{"mimic_history"};  // "mimic_history" or "supermimic_rep_state"
   std::size_t n_mimic_obs{};
   std::size_t n_proprio{};
   std::size_t n_obs_single{};
@@ -57,6 +60,9 @@ struct RobotConfig {
   std::vector<int> blocked_action_indices;
   float action_scale{};
   float clip_actions{};
+  bool action_clip_enabled{true};
+  float torque_scale{1.0F};
+  float standing_height_m{0.89F};
   std::vector<float> joint_kp;
   std::vector<float> joint_kd;
   std::vector<float> zero_pos_offset;
@@ -68,6 +74,9 @@ struct RobotConfig {
   AnkleTransmissionConfig ankle_transmission;
   WaistCommandConfig waist_command;
   FixedArmCommandConfig fixed_arm_command;
+  SuperMimicEstimatorConfig supermimic_estimator;
+  bool align_heading_on_segment_start{true};
+  bool is_supermimic() const noexcept { return observation.mode == "supermimic_rep_state"; }
 };
 
 RobotConfig load_robot_config(const std::string & path);

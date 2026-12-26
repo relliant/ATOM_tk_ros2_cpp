@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "tienkung_policy_runner/supermimic_obs.hpp"
+
 namespace tienkung_policy_runner {
 namespace {
 
@@ -138,6 +140,32 @@ void RobotIo::ingest_imu(
   }
   state_.rpy = rpy;
   state_.angular_velocity = angular_velocity;
+  state_.root_quat_w = sm_quat_from_euler_xyz(rpy);
+  state_.has_orientation_quat = false;
+  state_.imu_timestamp_sec = stamp_sec;
+}
+
+void RobotIo::ingest_imu_full(
+  const Eigen::Vector3f & rpy,
+  const Eigen::Vector4f & quat_wxyz,
+  const Eigen::Vector3f & angular_velocity,
+  const Eigen::Vector3f & linear_acceleration,
+  double stamp_sec)
+{
+  if (!rpy.allFinite() || !angular_velocity.allFinite() || !linear_acceleration.allFinite()) {
+    return;
+  }
+  state_.rpy = rpy;
+  state_.angular_velocity = angular_velocity;
+  state_.linear_acceleration = linear_acceleration;
+  const float q_norm = quat_wxyz.allFinite() ? quat_wxyz.norm() : 0.0F;
+  if (q_norm > 1.0e-4F) {
+    state_.root_quat_w = quat_wxyz / q_norm;
+    state_.has_orientation_quat = true;
+  } else {
+    state_.root_quat_w = sm_quat_from_euler_xyz(rpy);
+    state_.has_orientation_quat = false;
+  }
   state_.imu_timestamp_sec = stamp_sec;
 }
 

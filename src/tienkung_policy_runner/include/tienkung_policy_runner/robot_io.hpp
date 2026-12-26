@@ -27,6 +27,10 @@ struct BodyState {
   Eigen::VectorXf fixed_arm_position;
   Eigen::Vector3f rpy{Eigen::Vector3f::Zero()};
   Eigen::Vector3f angular_velocity{Eigen::Vector3f::Zero()};
+  Eigen::Vector3f linear_acceleration{Eigen::Vector3f::Zero()};
+  // Stored in wxyz ordering to match SuperMimic / MuJoCo.
+  Eigen::Vector4f root_quat_w{1.0F, 0.0F, 0.0F, 0.0F};
+  bool has_orientation_quat{false};
   double leg_timestamp_sec{};
   double arm_timestamp_sec{};
   double head_timestamp_sec{};
@@ -73,6 +77,12 @@ public:
   void ingest_imu(
     const Eigen::Vector3f & rpy,
     const Eigen::Vector3f & angular_velocity,
+    double stamp_sec);
+  void ingest_imu_full(
+    const Eigen::Vector3f & rpy,
+    const Eigen::Vector4f & quat_wxyz,
+    const Eigen::Vector3f & angular_velocity,
+    const Eigen::Vector3f & linear_acceleration,
     double stamp_sec);
   void ingest_joystick(const JoystickCommand & command);
 

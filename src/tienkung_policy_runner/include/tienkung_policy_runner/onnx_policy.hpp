@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <Eigen/Core>
 
@@ -17,6 +20,9 @@ public:
   OnnxPolicy & operator=(const OnnxPolicy &) = delete;
 
   Eigen::VectorXf infer(const Eigen::VectorXf & observation);
+  const std::vector<int64_t> & input_shape() const noexcept;
+  const std::vector<int64_t> & output_shape() const noexcept;
+  std::optional<std::string> custom_metadata(const std::string & key) const;
 
 private:
   class Impl;

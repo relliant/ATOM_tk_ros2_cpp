@@ -30,6 +30,8 @@ public:
     auto output_name = session_->GetOutputNameAllocated(0, allocator);
     input_name_ = input_name.get();
     output_name_ = output_name.get();
+    input_shape_ = session_->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+    output_shape_ = session_->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
   }
 
   Eigen::VectorXf infer(const Eigen::VectorXf & observation)
@@ -51,12 +53,28 @@ public:
     return Eigen::Map<const Eigen::VectorXf>(outputs.front().GetTensorData<float>(), count);
   }
 
+  const std::vector<int64_t> & input_shape() const noexcept { return input_shape_; }
+  const std::vector<int64_t> & output_shape() const noexcept { return output_shape_; }
+
+  std::optional<std::string> custom_metadata(const std::string & key) const
+  {
+    Ort::AllocatorWithDefaultOptions allocator;
+    auto meta = session_->GetModelMetadata();
+    auto value = meta.LookupCustomMetadataMapAllocated(key.c_str(), allocator);
+    if (!value) {
+      return std::nullopt;
+    }
+    return std::string(value.get());
+  }
+
 private:
   Ort::Env environment_;
   Ort::SessionOptions session_options_;
   std::unique_ptr<Ort::Session> session_;
   std::string input_name_;
   std::string output_name_;
+  std::vector<int64_t> input_shape_;
+  std::vector<int64_t> output_shape_;
 };
 
 OnnxPolicy::OnnxPolicy(const std::string & policy_path, const std::string & device)
@@ -71,6 +89,21 @@ OnnxPolicy & OnnxPolicy::operator=(OnnxPolicy &&) noexcept = default;
 Eigen::VectorXf OnnxPolicy::infer(const Eigen::VectorXf & observation)
 {
   return impl_->infer(observation);
+}
+
+const std::vector<int64_t> & OnnxPolicy::input_shape() const noexcept
+{
+  return impl_->input_shape();
+}
+
+const std::vector<int64_t> & OnnxPolicy::output_shape() const noexcept
+{
+  return impl_->output_shape();
+}
+
+std::optional<std::string> OnnxPolicy::custom_metadata(const std::string & key) const
+{
+  return impl_->custom_metadata(key);
 }
 
 }  // namespace tienkung_policy_runner

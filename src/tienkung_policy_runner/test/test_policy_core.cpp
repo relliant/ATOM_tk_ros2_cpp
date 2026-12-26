@@ -12,8 +12,11 @@
 #include "tienkung_policy_runner/joint_transmission.hpp"
 #include "tienkung_policy_runner/motor_calibration.hpp"
 #include "tienkung_policy_runner/observation_builder.hpp"
+#include "tienkung_policy_runner/policy_runtime.hpp"
 #include "tienkung_policy_runner/robot_config.hpp"
 #include "tienkung_policy_runner/robot_io.hpp"
+#include "tienkung_policy_runner/supermimic_obs.hpp"
+#include "tienkung_policy_runner/supermimic_state_estimator.hpp"
 
 #ifndef TEST_ROBOT_CONFIG_PATH
 #error "TEST_ROBOT_CONFIG_PATH must be defined"
@@ -21,6 +24,14 @@
 
 #ifndef TEST_WALKER_CONFIG_PATH
 #error "TEST_WALKER_CONFIG_PATH must be defined"
+#endif
+
+#ifndef TEST_SUPERMIMIC_CONFIG_PATH
+#error "TEST_SUPERMIMIC_CONFIG_PATH must be defined"
+#endif
+
+#ifndef TEST_SUPERMIMIC_MANIFEST_PATH
+#error "TEST_SUPERMIMIC_MANIFEST_PATH must be defined"
 #endif
 
 namespace tk = tienkung_policy_runner;
@@ -258,4 +269,176 @@ TEST(RobotIo, BuildsLegAndArmGroupsFromConfig)
   EXPECT_FLOAT_EQ(command.arm[8].kp, 10.0F);
   EXPECT_FLOAT_EQ(command.arm[8].kd, 1.0F);
   EXPECT_FLOAT_EQ(command.leg.front().kp, 700.0F);
+}
+
+TEST(SuperMimic, LoadsContractAndManifestPdV2)
+{
+  const auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  EXPECT_TRUE(config.is_supermimic());
+  EXPECT_EQ(config.robot, "walker");
+  EXPECT_EQ(config.motor_num, 30U);
+  EXPECT_EQ(config.actions_size, 30U);
+  EXPECT_EQ(config.observation.n_proprio, 70U);
+  EXPECT_EQ(config.observation.n_mimic_obs, 660U);
+  EXPECT_EQ(config.observation.history_len, 1U);
+  EXPECT_EQ(config.observation.total_obs_size, 730U);
+  EXPECT_FALSE(config.action_clip_enabled);
+  EXPECT_FLOAT_EQ(config.action_scale, 0.5F);
+  EXPECT_FLOAT_EQ(config.torque_scale, 0.9F);
+  EXPECT_FLOAT_EQ(config.joint_kp[4], 90.0F);
+  EXPECT_FLOAT_EQ(config.joint_kd[4], 5.5F);
+  EXPECT_FLOAT_EQ(config.joint_kp[5], 60.0F);
+  EXPECT_FLOAT_EQ(config.joint_kd[5], 4.2F);
+  EXPECT_FLOAT_EQ(config.joint_kp[3], 400.0F);
+  EXPECT_FLOAT_EQ(config.joint_kp[12], 220.0F);
+  EXPECT_EQ(config.blocked_action_indices, (std::vector<int>{13, 14, 15}));
+  EXPECT_NO_THROW(tk::validate_manifest(TEST_SUPERMIMIC_MANIFEST_PATH, config));
+}
+
+TEST(SuperMimic, RejectsMismatchedManifestPdV2)
+{
+  auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  config.joint_kp[4] = 100.0F;
+  EXPECT_THROW(tk::validate_manifest(TEST_SUPERMIMIC_MANIFEST_PATH, config), std::runtime_error);
+}
+
+TEST(SuperMimic, ActionPostprocessUnclippedAndBlocksHead)
+{
+  const auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  const Eigen::VectorXf raw = Eigen::VectorXf::Constant(30, 12.0F);
+  const Eigen::VectorXf target = tk::postprocess_action(raw, config);
+  EXPECT_FLOAT_EQ(target[0], config.default_dof_pos[0] + 6.0F);
+  EXPECT_FLOAT_EQ(target[13], config.default_dof_pos[13]);
+  EXPECT_FLOAT_EQ(target[14], config.default_dof_pos[14]);
+  EXPECT_FLOAT_EQ(target[15], config.default_dof_pos[15]);
+}
+
+TEST(SuperMimic, ObservationLayoutAndRot6dOrder)
+{
+  const auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  const Eigen::Vector4f q_robot = tk::sm_quat_from_euler_xyz(Eigen::Vector3f(0.1F, -0.2F, 0.3F));
+  const Eigen::Vector3f v_b(0.4F, -0.1F, 0.05F);
+  const Eigen::Vector3f w_b(0.02F, -0.03F, 0.5F);
+  const Eigen::VectorXf qj = Eigen::VectorXf::LinSpaced(30, -0.5F, 0.5F);
+  const Eigen::VectorXf vj = Eigen::VectorXf::LinSpaced(30, -1.0F, 1.0F);
+  tk::SuperMimicReference ref = tk::build_standing_supermimic_reference(
+    config.default_dof_pos, 0.3F, 0.89F);
+
+  const Eigen::VectorXf obs = tk::build_supermimic_observation(
+    0.88F, q_robot, v_b, w_b, qj, vj, ref);
+  ASSERT_EQ(obs.size(), 730);
+  EXPECT_FLOAT_EQ(obs[0], 0.88F);
+  const Eigen::Vector3f g_b = tk::sm_quat_apply_inverse(q_robot, Eigen::Vector3f(0.0F, 0.0F, -1.0F));
+  EXPECT_TRUE(obs.segment<3>(1).isApprox(g_b, 1.0e-6F));
+  EXPECT_TRUE(obs.segment<3>(4).isApprox(v_b, 1.0e-6F));
+  EXPECT_TRUE(obs.segment<3>(7).isApprox(w_b, 1.0e-6F));
+  EXPECT_TRUE(obs.segment(10, 30).isApprox(qj, 1.0e-6F));
+  EXPECT_TRUE(obs.segment(40, 30).isApprox(vj, 1.0e-6F));
+  EXPECT_TRUE(obs.segment(70, 30).isApprox(ref.joint_pos[0], 1.0e-6F));
+  EXPECT_TRUE(obs.segment(100, 30).isApprox(ref.joint_vel[0], 1.0e-6F));
+
+  // Verify rot6d matches row-major first two columns of R_rel.
+  const Eigen::Vector4f q_rel = tk::sm_quat_mul(tk::sm_quat_inv(q_robot), ref.root_quat_w[0]);
+  const Eigen::Matrix3f R_rel = tk::sm_matrix_from_quat(q_rel);
+  EXPECT_FLOAT_EQ(obs[670], R_rel(0, 0));
+  EXPECT_FLOAT_EQ(obs[671], R_rel(0, 1));
+  EXPECT_FLOAT_EQ(obs[672], R_rel(1, 0));
+  EXPECT_FLOAT_EQ(obs[673], R_rel(1, 1));
+  EXPECT_FLOAT_EQ(obs[674], R_rel(2, 0));
+  EXPECT_FLOAT_EQ(obs[675], R_rel(2, 1));
+}
+
+TEST(SuperMimic, StateEstimatorFkAndOdometryModes)
+{
+  const auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  const Eigen::VectorXf qj = Eigen::Map<const Eigen::VectorXf>(
+    config.default_dof_pos.data(), config.default_dof_pos.size());
+  const Eigen::VectorXf vj = Eigen::VectorXf::Zero(30);
+  const Eigen::Vector4f q_id(1.0F, 0.0F, 0.0F, 0.0F);
+  const auto fk = tk::compute_walker_leg_fk(q_id, Eigen::Vector3f::Zero(), qj, vj);
+  // MuJoCo standing height gives ankle_roll_z = 0.056234, sole bottom = -0.057 -> 0.890766 m.
+  EXPECT_NEAR(fk.pelvis_height_m, 0.890766F, 5.0e-4F);
+  EXPECT_TRUE(fk.stance_vel_b.isZero(1.0e-5F));
+
+  // Strict odometry fails closed when stale.
+  tk::SuperMimicEstimatorConfig odom_cfg;
+  odom_cfg.mode = tk::StateEstimatorMode::Odometry;
+  odom_cfg.odom_timeout_sec = 0.1;
+  odom_cfg.odom_velocity_in_world = true;
+  tk::SuperMimicStateEstimator odom_est(odom_cfg);
+  EXPECT_FALSE(odom_est.estimate(1.0, q_id, Eigen::Vector3f::Zero(), qj, vj).valid);
+  const Eigen::Vector4f q_yaw90 = tk::sm_quat_from_yaw(1.5707963F);
+  odom_est.ingest_odometry(Eigen::Vector3f(0.0F, 0.0F, 0.91F), Eigen::Vector3f(0.0F, 1.0F, 0.0F), 1.0);
+  const auto est = odom_est.estimate(1.05, q_yaw90, Eigen::Vector3f::Zero(), qj, vj);
+  EXPECT_TRUE(est.valid);
+  EXPECT_TRUE(est.used_odometry);
+  EXPECT_NEAR(est.root_z, 0.91F, 1.0e-5F);
+  EXPECT_NEAR(est.root_lin_vel_b.x(), 1.0F, 1.0e-4F);
+  EXPECT_NEAR(est.root_lin_vel_b.y(), 0.0F, 1.0e-4F);
+  EXPECT_FALSE(odom_est.estimate(1.2, q_yaw90, Eigen::Vector3f::Zero(), qj, vj).valid);
+
+  // odometry_with_fk_fallback falls back smoothly when odom times out.
+  tk::SuperMimicEstimatorConfig fb_cfg;
+  fb_cfg.mode = tk::StateEstimatorMode::OdometryWithFkFallback;
+  fb_cfg.odom_timeout_sec = 0.1;
+  tk::SuperMimicStateEstimator fb_est(fb_cfg);
+  const auto fb = fb_est.estimate(1.0, q_id, Eigen::Vector3f::Zero(), qj, vj);
+  EXPECT_TRUE(fb.valid);
+  EXPECT_TRUE(fb.used_fk_fallback);
+  EXPECT_NEAR(fb.root_z, 0.890766F, 5.0e-4F);
+
+  // Clamping guards extreme values.
+  odom_est.ingest_odometry(Eigen::Vector3f(0.0F, 0.0F, 5.0F), Eigen::Vector3f(50.0F, 0.0F, 0.0F), 2.0);
+  const auto clamped = odom_est.estimate(2.01, q_id, Eigen::Vector3f::Zero(), qj, vj);
+  EXPECT_FLOAT_EQ(clamped.root_z, odom_cfg.z_max_m);
+  EXPECT_FLOAT_EQ(clamped.root_lin_vel_b.x(), odom_cfg.max_abs_vel_mps);
+}
+
+TEST(SuperMimic, PolicyRuntimeOnnxMetadataAndFsm)
+{
+  const std::string onnx_path =
+    "/home/vega/lsy_ws/Humanoid/Teleoperation/supermimic/checkpoints/"
+    "SuperMimic-GenCoord-Walker/sim2sim/baseline_s4_pdv2_34k_20261226.onnx";
+  if (!std::filesystem::exists(onnx_path)) {
+    GTEST_SKIP() << "Baseline ONNX not present on this host";
+  }
+  const auto config = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  tk::PolicyRuntime runtime(config, onnx_path, "cpu", 1.0, 0.5, false);
+
+  tk::BodyState state;
+  state.dof_position = Eigen::Map<const Eigen::VectorXf>(
+    config.default_dof_pos.data(), config.default_dof_pos.size());
+  state.dof_velocity = Eigen::VectorXf::Zero(30);
+  state.dof_torque = Eigen::VectorXf::Zero(30);
+  state.root_quat_w = Eigen::Vector4f(1.0F, 0.0F, 0.0F, 0.0F);
+  state.angular_velocity.setZero();
+
+  tk::JoystickCommand joy;
+  joy.requested_mode = tk::ControlMode::Zero;
+  tk::SuperMimicReference ref;
+  const auto s0 = runtime.step_supermimic(
+    0.0, state, joy, 0.89F, Eigen::Vector3f::Zero(), ref, true, true, false);
+  EXPECT_EQ(s0.mode, tk::ControlMode::Zero);
+  EXPECT_FALSE(s0.inference_executed);
+
+  joy.requested_mode = tk::ControlMode::Policy;
+  EXPECT_EQ(
+    runtime.step_supermimic(
+      0.5, state, joy, 0.89F, Eigen::Vector3f::Zero(), ref, true, true, false).mode,
+    tk::ControlMode::Zero);
+  const auto s_pol = runtime.step_supermimic(
+    1.1, state, joy, 0.89F, Eigen::Vector3f::Zero(), ref, true, true, false);
+  EXPECT_EQ(s_pol.mode, tk::ControlMode::Policy);
+  EXPECT_TRUE(s_pol.inference_executed);
+  ASSERT_EQ(s_pol.observation.size(), 730);
+  ASSERT_EQ(s_pol.raw_action.size(), 30);
+  EXPECT_TRUE(s_pol.raw_action.allFinite());
+  EXPECT_FLOAT_EQ(s_pol.target_position[13], config.default_dof_pos[13]);
+  EXPECT_FLOAT_EQ(s_pol.target_position[14], config.default_dof_pos[14]);
+  EXPECT_FLOAT_EQ(s_pol.target_position[15], config.default_dof_pos[15]);
+
+  // Dropping state_ready forces STOP immediately.
+  const auto s_stop = runtime.step_supermimic(
+    1.2, state, joy, 0.89F, Eigen::Vector3f::Zero(), ref, false, true, false);
+  EXPECT_EQ(s_stop.mode, tk::ControlMode::Stop);
 }

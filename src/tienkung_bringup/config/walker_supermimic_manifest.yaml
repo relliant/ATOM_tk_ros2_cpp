@@ -1,0 +1,74 @@
+robot: walker
+baseline_id: baseline_s4_pdv2_34k_20261226
+observation_mode: supermimic_rep_state
+metadata_format: supermimic.walker.gencoord.motion.v1
+onnx_sha256: 7115a050b3a5392b5e19e05ae1c01271c39b3e1ab19b66b0b1021eb6843f0836
+actor_sha256: 424fd75a8005d9122eaa9d03fd6ffcc80dc9564beb8ad4ed2c8a11b81ac38114
+num_actions: 30
+n_mimic_obs: 660
+n_proprio: 70
+n_obs_single: 730
+history_len: 1
+total_obs_size: 730
+policy_frequency_hz: 50
+offsets: [0, 5, 10, 15, 20, 25, 30, 35, 40, 45]
+torque_scale: 0.9
+ankle_pd: [90.0, 5.5, 60.0, 4.2]
+default_dof_pos: [
+  0.0, -0.5, 0.0, 1.0, -0.5, 0.0,
+  0.0, -0.5, 0.0, 1.0, -0.5, 0.0,
+  0.0, 0.0, 0.0, 0.0,
+  0.0, 0.1, 0.0, -0.3, 0.0, 0.0, 0.0,
+  0.0, -0.1, 0.0, -0.3, 0.0, 0.0, 0.0
+]
+action_scale: [
+  0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5,
+  0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+]
+joint_kp_p: [
+  350.0, 350.0, 200.0, 400.0, 90.0, 60.0,
+  350.0, 350.0, 200.0, 400.0, 90.0, 60.0,
+  220.0, 14.0, 14.0, 14.0,
+  95.0, 80.0, 30.0, 45.0, 15.0, 10.0, 10.0,
+  95.0, 80.0, 30.0, 45.0, 15.0, 10.0, 10.0
+]
+joint_kd_p: [
+  22.0, 22.0, 12.0, 22.0, 5.5, 4.2,
+  22.0, 22.0, 12.0, 22.0, 5.5, 4.2,
+  16.0, 2.2, 2.2, 2.2,
+  7.0, 6.0, 2.5, 3.0, 2.0, 1.8, 1.8,
+  7.0, 6.0, 2.5, 3.0, 2.0, 1.8, 1.8
+]
+ankle_indices: [4, 5, 10, 11]
+joint_order_policy:
+  - hip_roll_l_joint
+  - hip_pitch_l_joint
+  - hip_yaw_l_joint
+  - knee_pitch_l_joint
+  - ankle_pitch_l_joint
+  - ankle_roll_l_joint
+  - hip_roll_r_joint
+  - hip_pitch_r_joint
+  - hip_yaw_r_joint
+  - knee_pitch_r_joint
+  - ankle_pitch_r_joint
+  - ankle_roll_r_joint
+  - waist_yaw_joint
+  - head_yaw_joint
+  - head_pitch_joint
+  - head_roll_joint
+  - shoulder_pitch_l_joint
+  - shoulder_roll_l_joint
+  - shoulder_yaw_l_joint
+  - elbow_pitch_l_joint
+  - elbow_yaw_l_joint
+  - wrist_pitch_l_joint
+  - wrist_roll_l_joint
+  - shoulder_pitch_r_joint
+  - shoulder_roll_r_joint
+  - shoulder_yaw_r_joint
+  - elbow_pitch_r_joint
+  - elbow_yaw_r_joint
+  - wrist_pitch_r_joint
+  - wrist_roll_r_joint

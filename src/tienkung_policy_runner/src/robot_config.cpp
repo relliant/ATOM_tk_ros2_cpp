@@ -87,6 +87,7 @@ RobotConfig load_robot_config(const std::string & path)
     throw std::runtime_error("Missing required config key: observation");
   }
   config.observation = {
+    observation["mode"] ? observation["mode"].as<std::string>() : std::string("mimic_history"),
     required<std::size_t>(observation, "n_mimic_obs"),
     required<std::size_t>(observation, "n_proprio"),
     required<std::size_t>(observation, "n_obs_single"),
@@ -94,6 +95,12 @@ RobotConfig load_robot_config(const std::string & path)
     required<std::size_t>(observation, "total_obs_size"),
     required<float>(observation, "angular_velocity_scale"),
     required<float>(observation, "joint_velocity_scale")};
+
+  if (config.observation.mode != "mimic_history" &&
+    config.observation.mode != "supermimic_rep_state")
+  {
+    throw std::runtime_error("Unsupported observation.mode: " + config.observation.mode);
+  }
 
   config.joint_order_policy =
     required_vector<std::string>(root, "joint_order_policy", config.motor_num);
@@ -113,6 +120,57 @@ RobotConfig load_robot_config(const std::string & path)
     root["blocked_action_indices"].as<std::vector<int>>() : std::vector<int>{};
   config.action_scale = required<float>(root, "action_scale");
   config.clip_actions = required<float>(root, "clip_actions");
+  config.action_clip_enabled = root["action_clip_enabled"] ?
+    root["action_clip_enabled"].as<bool>() : true;
+  config.torque_scale = root["torque_scale"] ? root["torque_scale"].as<float>() : 1.0F;
+  config.standing_height_m = root["standing_height_m"] ?
+    root["standing_height_m"].as<float>() : 0.89F;
+  config.align_heading_on_segment_start = root["align_heading_on_segment_start"] ?
+    root["align_heading_on_segment_start"].as<bool>() : true;
+  if (!(config.torque_scale > 0.0F) || !std::isfinite(config.torque_scale)) {
+    throw std::runtime_error("torque_scale must be finite and positive");
+  }
+  if (!(config.standing_height_m > 0.0F) || !std::isfinite(config.standing_height_m)) {
+    throw std::runtime_error("standing_height_m must be finite and positive");
+  }
+  config.supermimic_estimator.standing_height_m = config.standing_height_m;
+  if (const auto est = root["supermimic_estimator"]) {
+    if (est["mode"]) {
+      config.supermimic_estimator.mode = parse_state_estimator_mode(est["mode"].as<std::string>());
+    }
+    if (est["odom_timeout_sec"]) {
+      config.supermimic_estimator.odom_timeout_sec = est["odom_timeout_sec"].as<double>();
+    }
+    if (est["odom_velocity_in_world"]) {
+      config.supermimic_estimator.odom_velocity_in_world =
+        est["odom_velocity_in_world"].as<bool>();
+    }
+    if (est["odom_z_offset_m"]) {
+      config.supermimic_estimator.odom_z_offset_m = est["odom_z_offset_m"].as<float>();
+    }
+    if (est["z_min_m"]) {
+      config.supermimic_estimator.z_min_m = est["z_min_m"].as<float>();
+    }
+    if (est["z_max_m"]) {
+      config.supermimic_estimator.z_max_m = est["z_max_m"].as<float>();
+    }
+    if (est["max_abs_vel_mps"]) {
+      config.supermimic_estimator.max_abs_vel_mps = est["max_abs_vel_mps"].as<float>();
+    }
+    if (est["fk_height_alpha"]) {
+      config.supermimic_estimator.fk_height_alpha = est["fk_height_alpha"].as<float>();
+    }
+    if (est["fk_velocity_alpha"]) {
+      config.supermimic_estimator.fk_velocity_alpha = est["fk_velocity_alpha"].as<float>();
+    }
+    if (est["double_support_dz_m"]) {
+      config.supermimic_estimator.double_support_dz_m = est["double_support_dz_m"].as<float>();
+    }
+    if (est["allow_fixed_standing_in_production"]) {
+      config.supermimic_estimator.allow_fixed_standing_in_production =
+        est["allow_fixed_standing_in_production"].as<bool>();
+    }
+  }
   config.joint_kp = required_vector<float>(root, "joint_kp_p", config.motor_num);
   config.joint_kd = required_vector<float>(root, "joint_kd_p", config.motor_num);
   config.zero_pos_offset = required_vector<float>(root, "zero_pos_offset", config.motor_num);
@@ -182,15 +240,30 @@ RobotConfig load_robot_config(const std::string & path)
     throw std::runtime_error("fixed arm command configuration is invalid");
   }
 
-  const std::size_t expected_proprio = 3 + 2 + 3 * config.motor_num;
-  const std::size_t expected_single = config.observation.n_mimic_obs + expected_proprio;
-  const std::size_t expected_total = expected_single * (config.observation.history_len + 1) +
-    config.observation.n_mimic_obs;
-  if (config.observation.n_proprio != expected_proprio ||
-    config.observation.n_obs_single != expected_single ||
-    config.observation.total_obs_size != expected_total)
-  {
-    throw std::runtime_error("Observation dimensions are internally inconsistent");
+  if (config.is_supermimic()) {
+    const std::size_t expected_state = 10 + 2 * config.motor_num;
+    const std::size_t expected_goal = 10 * (2 * config.motor_num + 6);
+    if (config.motor_num != 30 ||
+      config.observation.n_proprio != expected_state ||
+      config.observation.n_mimic_obs != expected_goal ||
+      config.observation.n_obs_single != expected_state + expected_goal ||
+      config.observation.history_len != 1 ||
+      config.observation.total_obs_size != expected_state + expected_goal)
+    {
+      throw std::runtime_error(
+              "SuperMimic rep_state observation dimensions must be 70 state + 660 goal = 730 with 30 joints");
+    }
+  } else {
+    const std::size_t expected_proprio = 3 + 2 + 3 * config.motor_num;
+    const std::size_t expected_single = config.observation.n_mimic_obs + expected_proprio;
+    const std::size_t expected_total = expected_single * (config.observation.history_len + 1) +
+      config.observation.n_mimic_obs;
+    if (config.observation.n_proprio != expected_proprio ||
+      config.observation.n_obs_single != expected_single ||
+      config.observation.total_obs_size != expected_total)
+    {
+      throw std::runtime_error("Observation dimensions are internally inconsistent");
+    }
   }
   if (!(config.action_scale > 0.0F) || !std::isfinite(config.action_scale)) {
     throw std::runtime_error("action_scale must be finite and positive");
@@ -346,6 +419,32 @@ void validate_manifest(const std::string & path, const RobotConfig & config)
   const auto ankle_indices = required<std::vector<int>>(manifest, "ankle_indices");
   if (ankle_indices != config.ankle_transmission.joint_indices) {
     throw std::runtime_error("Manifest ankle_indices does not match deployment config");
+  }
+  if (manifest["observation_mode"]) {
+    const auto mode = manifest["observation_mode"].as<std::string>();
+    if (mode != config.observation.mode) {
+      throw std::runtime_error(
+              "Manifest observation_mode='" + mode +
+              "' does not match deployment config '" + config.observation.mode + "'");
+    }
+  }
+  if (config.is_supermimic()) {
+    const auto kp = required_vector<float>(manifest, "joint_kp_p", config.actions_size);
+    const auto kd = required_vector<float>(manifest, "joint_kd_p", config.actions_size);
+    for (std::size_t index = 0; index < config.actions_size; ++index) {
+      require_near(kp[index], config.joint_kp[index], "joint_kp_p");
+      require_near(kd[index], config.joint_kd[index], "joint_kd_p");
+    }
+    if (manifest["torque_scale"]) {
+      require_near(manifest["torque_scale"].as<float>(), config.torque_scale, "torque_scale");
+    }
+    if (manifest["ankle_pd"]) {
+      const auto ankle_pd = required_vector<float>(manifest, "ankle_pd", 4);
+      require_near(ankle_pd[0], config.joint_kp[4], "ankle_pd[0]");
+      require_near(ankle_pd[1], config.joint_kd[4], "ankle_pd[1]");
+      require_near(ankle_pd[2], config.joint_kp[5], "ankle_pd[2]");
+      require_near(ankle_pd[3], config.joint_kd[5], "ankle_pd[3]");
+    }
   }
   for (std::size_t index = 0; index < config.actions_size; ++index) {
     require_near(defaults[index], config.default_dof_pos[index], "default_dof_pos");

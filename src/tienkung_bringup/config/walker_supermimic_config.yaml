@@ -1,0 +1,176 @@
+# SuperMimic Walker (S4_34k, 730 -> 30) deployment configuration.
+# Independent from legacy ATOM Walker (walker_config.yaml, 1477 -> 30)
+# and Tienkung (tg22_config.yaml, 20-DoF).
+#
+# WARNING: zero_pos_offset, zero_offset, motor_dir, ct_scale, and
+# ankle_transmission are PLACEHOLDER values copied from walker_config.yaml.
+# Do NOT power on / command actuators in real hardware before replacing them
+# with verified per-robot calibration values!
+robot: walker
+motor_num: 30
+actions_size: 30
+policy_frequency_hz: 50
+
+observation:
+  mode: supermimic_rep_state
+  n_mimic_obs: 660
+  n_proprio: 70
+  n_obs_single: 730
+  history_len: 1
+  total_obs_size: 730
+  angular_velocity_scale: 1.0
+  joint_velocity_scale: 1.0
+
+standing_height_m: 0.89
+align_heading_on_segment_start: true
+
+# State estimation for rep_state z (pelvis height) and v_b (body linear vel).
+# Modes:
+#   - odometry: require fresh nav_msgs/Odometry on odom_topic (fail-closed if stale)
+#   - odometry_with_fk_fallback: prefer odom_topic, fall back to leg FK stance estimator
+#   - fk_stance: onboard encoders + IMU only (no external odometry required)
+#   - fixed_standing: DEBUG/DRY-RUN ONLY (refused in Production by default)
+supermimic_estimator:
+  mode: odometry_with_fk_fallback
+  odom_timeout_sec: 0.15
+  odom_velocity_in_world: false
+  odom_z_offset_m: 0.0
+  z_min_m: 0.35
+  z_max_m: 1.25
+  max_abs_vel_mps: 4.0
+  fk_height_alpha: 0.35
+  fk_velocity_alpha: 0.25
+  double_support_dz_m: 0.02
+  allow_fixed_standing_in_production: false
+
+joint_order_policy:
+  - hip_roll_l_joint
+  - hip_pitch_l_joint
+  - hip_yaw_l_joint
+  - knee_pitch_l_joint
+  - ankle_pitch_l_joint
+  - ankle_roll_l_joint
+  - hip_roll_r_joint
+  - hip_pitch_r_joint
+  - hip_yaw_r_joint
+  - knee_pitch_r_joint
+  - ankle_pitch_r_joint
+  - ankle_roll_r_joint
+  - waist_yaw_joint
+  - head_yaw_joint
+  - head_pitch_joint
+  - head_roll_joint
+  - shoulder_pitch_l_joint
+  - shoulder_roll_l_joint
+  - shoulder_yaw_l_joint
+  - elbow_pitch_l_joint
+  - elbow_yaw_l_joint
+  - wrist_pitch_l_joint
+  - wrist_roll_l_joint
+  - shoulder_pitch_r_joint
+  - shoulder_roll_r_joint
+  - shoulder_yaw_r_joint
+  - elbow_pitch_r_joint
+  - elbow_yaw_r_joint
+  - wrist_pitch_r_joint
+  - wrist_roll_r_joint
+
+ros_lite_name_by_index:
+  - l_hip_roll
+  - l_hip_pitch
+  - l_hip_yaw
+  - l_knee
+  - l_ankle_pitch
+  - l_ankle_roll
+  - r_hip_roll
+  - r_hip_pitch
+  - r_hip_yaw
+  - r_knee
+  - r_ankle_pitch
+  - r_ankle_roll
+  - waist_yaw
+  - head_yaw
+  - head_pitch
+  - head_roll
+  - l_shoulder_pitch
+  - l_shoulder_roll
+  - l_shoulder_yaw
+  - l_elbow_pitch
+  - l_elbow_yaw
+  - l_wrist_pitch
+  - l_wrist_roll
+  - r_shoulder_pitch
+  - r_shoulder_roll
+  - r_shoulder_yaw
+  - r_elbow_pitch
+  - r_elbow_yaw
+  - r_wrist_pitch
+  - r_wrist_roll
+
+can_id_by_index: [51, 52, 53, 54, 55, 56, 61, 62, 63, 64, 65, 66, 31, 3, 2, 1, 11, 12, 13, 14, 15, 16, 17, 21, 22, 23, 24, 25, 26, 27]
+leg_indices: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+arm_indices: [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+head_indices: [13, 14, 15]
+require_head_status: false
+waist_indices: [12]
+# Consistent with walker_config.yaml: RobotIo does not publish head commands;
+# inference still runs full 30-DoF while head targets stay clamped to default.
+blocked_action_indices: [13, 14, 15]
+fixed_arm_command:
+  ids: []
+  position: 0.0
+  kp: 0.0
+  kd: 0.0
+waist_ids: [31]
+
+default_dof_pos: [
+  0.0, -0.5, 0.0, 1.0, -0.5, 0.0,
+  0.0, -0.5, 0.0, 1.0, -0.5, 0.0,
+  0.0, 0.0, 0.0, 0.0,
+  0.0, 0.1, 0.0, -0.3, 0.0, 0.0, 0.0,
+  0.0, -0.1, 0.0, -0.3, 0.0, 0.0, 0.0
+]
+action_scale: 0.5
+# SuperMimic applies unclipped target = default_joint_pos + 0.5 * action
+# (only torque limits at torque_scale=0.9 apply in simulation).
+action_clip_enabled: false
+clip_actions: 5.0
+torque_scale: 0.9
+
+# Exact full-body PD-v2 gains embedded in baseline_s4_pdv2_34k_20261226.onnx
+# (ankle_pd = [90.0, 5.5, 60.0, 4.2]).
+joint_kp_p: [
+  350.0, 350.0, 200.0, 400.0, 90.0, 60.0,
+  350.0, 350.0, 200.0, 400.0, 90.0, 60.0,
+  220.0, 14.0, 14.0, 14.0,
+  95.0, 80.0, 30.0, 45.0, 15.0, 10.0, 10.0,
+  95.0, 80.0, 30.0, 45.0, 15.0, 10.0, 10.0
+]
+joint_kd_p: [
+  22.0, 22.0, 12.0, 22.0, 5.5, 4.2,
+  22.0, 22.0, 12.0, 22.0, 5.5, 4.2,
+  16.0, 2.2, 2.2, 2.2,
+  7.0, 6.0, 2.5, 3.0, 2.0, 1.8, 1.8,
+  7.0, 6.0, 2.5, 3.0, 2.0, 1.8, 1.8
+]
+
+# PLACEHOLDERS — MUST BE REPLACED WITH VERIFIED WALKER HARDWARE CALIBRATION
+zero_pos_offset: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+zero_offset: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+motor_dir: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+ct_scale: [2.1, 2.1, 3.207, 2.673, 2.6, 2.6, 2.1, 2.1, 3.207, 2.673, 2.6, 2.6, 3.207, 2.28, 2.28, 2.28, 3.207, 2.28, 5.89, 5.89, 5.89, 5.89, 5.89, 3.207, 2.28, 5.89, 5.89, 5.89, 5.89, 5.89]
+
+motor_feedback:
+  wrap_threshold_rad: 3.141592653589793
+  enable_jump_filter: true
+
+ankle_transmission:
+  kind: native_funcsptrans
+  motor_indices: [4, 5, 10, 11]
+  joint_indices: [4, 5, 10, 11]
+  require_native: true
+
+waist_command:
+  position: 0.0
+  speed: 0.3
+  current: 3.0
