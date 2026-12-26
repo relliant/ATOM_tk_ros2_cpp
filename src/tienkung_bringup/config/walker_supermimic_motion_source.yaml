@@ -1,0 +1,17 @@
+supermimic_motion_source:
+  ros__parameters:
+    source_mode: redis
+    robot_config_path: ""
+    motion_file: ""
+    redis_url: redis://127.0.0.1:6379/15
+    preview_steps: 5
+    gmr_pose: true
+    # Default disabled per user requirement: natural stepping without velocity bias.
+    walk_assist: false
+    stale_ticks: 25
+    wait_for_fresh: true
+    loop: true
+    start_paused: true
+    publish_hz: 50.0
+    control_mode_topic: /walker_supermimic/control_mode
+    supermimic_reference_topic: /walker_supermimic/reference

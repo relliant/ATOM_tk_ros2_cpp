@@ -19,6 +19,7 @@ setup(
     entry_points={
         "console_scripts": [
             "motion_source_node = tienkung_motion_source.motion_source_node:main",
+            "supermimic_motion_source_node = tienkung_motion_source.supermimic_motion_source_node:main",
         ],
     },
 )
