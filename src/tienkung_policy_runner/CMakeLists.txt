@@ -9,6 +9,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(nav_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(bodyctrl_msgs REQUIRED)
 find_package(tienkung_interfaces REQUIRED)
@@ -90,7 +91,7 @@ target_include_directories(${PROJECT_NAME}_ros
 # ament_target_dependencies() uses CMake's plain target_link_libraries form.
 target_link_libraries(${PROJECT_NAME}_ros ${PROJECT_NAME}_core)
 ament_target_dependencies(${PROJECT_NAME}_ros
-  rclcpp sensor_msgs bodyctrl_msgs tienkung_interfaces)
+  rclcpp nav_msgs sensor_msgs bodyctrl_msgs tienkung_interfaces)
 target_compile_options(${PROJECT_NAME}_ros PRIVATE -Wall -Wextra -Wpedantic)
 
 add_executable(policy_runner_node src/policy_runner_main.cpp)

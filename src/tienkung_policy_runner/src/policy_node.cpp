@@ -18,15 +18,19 @@
 #include <bodyctrl_msgs/msg/motor_ctrl.hpp>
 #include <bodyctrl_msgs/msg/motor_status_msg.hpp>
 #include <bodyctrl_msgs/msg/set_motor_position.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <sensor_msgs/msg/joy.hpp>
 #include <tienkung_interfaces/msg/control_mode.hpp>
 #include <tienkung_interfaces/msg/motion_reference.hpp>
+#include <tienkung_interfaces/msg/super_mimic_reference.hpp>
 
 #include "tienkung_policy_runner/jsonl_logger.hpp"
 #include "tienkung_policy_runner/observation_builder.hpp"
 #include "tienkung_policy_runner/policy_runtime.hpp"
 #include "tienkung_policy_runner/robot_config.hpp"
 #include "tienkung_policy_runner/robot_io.hpp"
+#include "tienkung_policy_runner/supermimic_obs.hpp"
+#include "tienkung_policy_runner/supermimic_state_estimator.hpp"
 
 namespace tienkung_policy_runner {
 namespace {
@@ -69,12 +73,26 @@ public:
     declare_parameters();
     config_ = load_robot_config(parameter<std::string>("robot_config_path"));
     validate_manifest(parameter<std::string>("manifest_path"), config_);
+    if (config_.is_supermimic() &&
+      mode_ == PolicyNodeMode::Production &&
+      config_.supermimic_estimator.mode == StateEstimatorMode::FixedStanding &&
+      !config_.supermimic_estimator.allow_fixed_standing_in_production)
+    {
+      throw std::runtime_error(
+              "Refusing to run Production with supermimic_estimator.mode=fixed_standing; "
+              "use odometry, odometry_with_fk_fallback, or fk_stance");
+    }
     robot_io_ = std::make_unique<RobotIo>(config_);
     runtime_ = std::make_unique<PolicyRuntime>(
       config_, parameter<std::string>("policy_path"), parameter<std::string>("device"),
       parameter<double>("zero_duration_sec"), parameter<double>("motion_reference_interpolation_sec"),
       mode_ == PolicyNodeMode::DryRun);
-    latest_motion_ = default_mimic_observation(config_);
+    if (config_.is_supermimic()) {
+      estimator_ = std::make_unique<SuperMimicStateEstimator>(config_.supermimic_estimator);
+      latest_motion_.resize(0);
+    } else {
+      latest_motion_ = default_mimic_observation(config_);
+    }
     kp_ = map_copy(config_.joint_kp);
     kd_ = map_copy(config_.joint_kd);
     state_timeout_sec_ = parameter<double>("state_timeout_sec");
@@ -132,6 +150,8 @@ private:
     node_.declare_parameter("require_motion_source", false);
     node_.declare_parameter("report_interval_sec", 5.0);
     node_.declare_parameter("motion_reference_topic", "/tienkung/motion_reference");
+    node_.declare_parameter("supermimic_reference_topic", "/walker_supermimic/reference");
+    node_.declare_parameter("odom_topic", "/state_estimator/odom");
     node_.declare_parameter("control_mode_topic", "/tienkung/control_mode");
     node_.declare_parameter("leg_status_topic", "/leg/status");
     node_.declare_parameter("arm_status_topic", "/arm/status");
@@ -149,9 +169,19 @@ private:
   void create_ros_entities()
   {
     using std::placeholders::_1;
-    motion_subscription_ = node_.create_subscription<tienkung_interfaces::msg::MotionReference>(
-      parameter<std::string>("motion_reference_topic"), 10,
-      std::bind(&Impl::on_motion, this, _1));
+    if (config_.is_supermimic()) {
+      supermimic_subscription_ =
+        node_.create_subscription<tienkung_interfaces::msg::SuperMimicReference>(
+        parameter<std::string>("supermimic_reference_topic"), 10,
+        std::bind(&Impl::on_supermimic_reference, this, _1));
+      odom_subscription_ = node_.create_subscription<nav_msgs::msg::Odometry>(
+        parameter<std::string>("odom_topic"), 10,
+        std::bind(&Impl::on_odom, this, _1));
+    } else {
+      motion_subscription_ = node_.create_subscription<tienkung_interfaces::msg::MotionReference>(
+        parameter<std::string>("motion_reference_topic"), 10,
+        std::bind(&Impl::on_motion, this, _1));
+    }
     leg_subscription_ = node_.create_subscription<bodyctrl_msgs::msg::MotorStatusMsg>(
       parameter<std::string>("leg_status_topic"), 10,
       std::bind(&Impl::on_leg, this, _1));
@@ -225,14 +255,80 @@ private:
     robot_io_->ingest_waist_status(motor_samples(*message), now_sec());
   }
 
+  void on_supermimic_reference(
+    const tienkung_interfaces::msg::SuperMimicReference::SharedPtr message)
+  {
+    SuperMimicReference ref;
+    ref.valid = message->valid;
+    ref.gmr_pose_aligned = message->gmr_pose_aligned;
+    ref.segment_start = message->segment_start;
+    ref.timestamp_sec = now_sec();
+    for (std::size_t k = 0; k < kSuperMimicNumGoalFrames; ++k) {
+      ref.root_pos_w[k] = Eigen::Vector3f(
+        message->root_pos_w[k * 3 + 0],
+        message->root_pos_w[k * 3 + 1],
+        message->root_pos_w[k * 3 + 2]);
+      ref.root_quat_w[k] = Eigen::Vector4f(
+        message->root_quat_w[k * 4 + 0],
+        message->root_quat_w[k * 4 + 1],
+        message->root_quat_w[k * 4 + 2],
+        message->root_quat_w[k * 4 + 3]);
+      if (!ref.root_pos_w[k].allFinite() || !ref.root_quat_w[k].allFinite()) {
+        RCLCPP_WARN(node_.get_logger(), "Ignoring non-finite SuperMimic reference pose");
+        return;
+      }
+      for (std::size_t j = 0; j < kSuperMimicNumJoints; ++j) {
+        ref.joint_pos[k][static_cast<Eigen::Index>(j)] =
+          message->joint_pos[k * kSuperMimicNumJoints + j];
+        ref.joint_vel[k][static_cast<Eigen::Index>(j)] =
+          message->joint_vel[k * kSuperMimicNumJoints + j];
+      }
+      if (!ref.joint_pos[k].allFinite() || !ref.joint_vel[k].allFinite()) {
+        RCLCPP_WARN(node_.get_logger(), "Ignoring non-finite SuperMimic reference joints");
+        return;
+      }
+    }
+    ref.root_lin_vel_w = Eigen::Vector3f(
+      message->root_lin_vel_w[0], message->root_lin_vel_w[1], message->root_lin_vel_w[2]);
+    ref.root_ang_vel_w = Eigen::Vector3f(
+      message->root_ang_vel_w[0], message->root_ang_vel_w[1], message->root_ang_vel_w[2]);
+    latest_supermimic_ref_ = ref;
+    motion_timestamp_sec_ = ref.timestamp_sec;
+  }
+
+  void on_odom(const nav_msgs::msg::Odometry::SharedPtr message)
+  {
+    if (!estimator_) {
+      return;
+    }
+    estimator_->ingest_odometry(
+      Eigen::Vector3f(
+        static_cast<float>(message->pose.pose.position.x),
+        static_cast<float>(message->pose.pose.position.y),
+        static_cast<float>(message->pose.pose.position.z)),
+      Eigen::Vector3f(
+        static_cast<float>(message->twist.twist.linear.x),
+        static_cast<float>(message->twist.twist.linear.y),
+        static_cast<float>(message->twist.twist.linear.z)),
+      now_sec());
+  }
+
   void on_imu(const bodyctrl_msgs::msg::Imu::SharedPtr message)
   {
-    robot_io_->ingest_imu(
+    robot_io_->ingest_imu_full(
       Eigen::Vector3f(
         message->euler.roll, message->euler.pitch, message->euler.yaw),
+      Eigen::Vector4f(
+        static_cast<float>(message->orientation.w),
+        static_cast<float>(message->orientation.x),
+        static_cast<float>(message->orientation.y),
+        static_cast<float>(message->orientation.z)),
       Eigen::Vector3f(
         message->angular_velocity.x, message->angular_velocity.y,
         message->angular_velocity.z),
+      Eigen::Vector3f(
+        message->linear_acceleration.x, message->linear_acceleration.y,
+        message->linear_acceleration.z),
       now_sec());
   }
 
@@ -311,18 +407,40 @@ private:
       fresh(state.imu_timestamp_sec);
     const bool motion_ready = !require_motion_source_ ||
       (motion_timestamp_sec_ > 0.0 && now - motion_timestamp_sec_ <= motion_timeout_sec_);
-    const bool motion_reference_valid = motion_timestamp_sec_ > 0.0 &&
-      now - motion_timestamp_sec_ <= motion_timeout_sec_ &&
-      latest_motion_.size() == static_cast<Eigen::Index>(config_.observation.n_mimic_obs);
-    const auto step = runtime_->step(
-      now, state, joystick, latest_motion_, state_ready, motion_ready,
-      motion_reference_valid);
-    publish_control_mode(step.mode);
+    const bool motion_reference_fresh = motion_timestamp_sec_ > 0.0 &&
+      now - motion_timestamp_sec_ <= motion_timeout_sec_;
 
-    if (step.mode == ControlMode::Stop) {
-      latest_motion_ = default_mimic_observation(config_);
-      motion_timestamp_sec_ = 0.0;
+    RuntimeStep step;
+    bool effective_state_ready = state_ready;
+    Eigen::VectorXf log_motion_ref = latest_motion_;
+    if (config_.is_supermimic()) {
+      const auto est = estimator_->estimate(
+        now, state.root_quat_w, state.angular_velocity, state.dof_position, state.dof_velocity);
+      effective_state_ready = state_ready && est.valid;
+      const bool sm_ref_valid = motion_reference_fresh && latest_supermimic_ref_.valid;
+      step = runtime_->step_supermimic(
+        now, state, joystick, est.root_z, est.root_lin_vel_b, latest_supermimic_ref_,
+        effective_state_ready, motion_ready, sm_ref_valid);
+      if (logger_) {
+        log_motion_ref.resize(static_cast<Eigen::Index>(kSuperMimicNumJoints));
+        log_motion_ref = latest_supermimic_ref_.joint_pos[0];
+      }
+      if (step.mode == ControlMode::Stop) {
+        latest_supermimic_ref_ = SuperMimicReference{};
+        motion_timestamp_sec_ = 0.0;
+      }
+    } else {
+      const bool motion_reference_valid = motion_reference_fresh &&
+        latest_motion_.size() == static_cast<Eigen::Index>(config_.observation.n_mimic_obs);
+      step = runtime_->step(
+        now, state, joystick, latest_motion_, state_ready, motion_ready,
+        motion_reference_valid);
+      if (step.mode == ControlMode::Stop) {
+        latest_motion_ = default_mimic_observation(config_);
+        motion_timestamp_sec_ = 0.0;
+      }
     }
+    publish_control_mode(step.mode);
 
     const bool publish = mode_ == PolicyNodeMode::Production ||
       step.mode == ControlMode::Zero || step.mode == ControlMode::Stop;
@@ -337,7 +455,7 @@ private:
     if (logger_) {
       logger_->write(
         now, step.mode, step.observation, step.target_position, state.dof_position,
-        state.dof_velocity, latest_motion_);
+        state.dof_velocity, log_motion_ref);
     }
 
     if (step.mode != previous_mode_) {
@@ -350,7 +468,7 @@ private:
       RCLCPP_INFO(
         node_.get_logger(),
         "Dry-run mode=%s state_ready=%s motion_ready=%s inference=%s latency=%.3f ms action_norm=%.4f",
-        mode_name(step.mode), state_ready ? "true" : "false",
+        mode_name(step.mode), effective_state_ready ? "true" : "false",
         motion_ready ? "true" : "false", step.inference_executed ? "true" : "false",
         step.inference_latency_ms,
         step.raw_action.size() > 0 ? step.raw_action.norm() : 0.0F);
@@ -363,8 +481,10 @@ private:
   RobotConfig config_;
   std::unique_ptr<RobotIo> robot_io_;
   std::unique_ptr<PolicyRuntime> runtime_;
+  std::unique_ptr<SuperMimicStateEstimator> estimator_;
   std::unique_ptr<JsonlLogger> logger_;
   Eigen::VectorXf latest_motion_;
+  SuperMimicReference latest_supermimic_ref_;
   Eigen::VectorXf kp_;
   Eigen::VectorXf kd_;
   double motion_timestamp_sec_{};
@@ -376,6 +496,9 @@ private:
   ControlMode previous_mode_{ControlMode::Stop};
 
   rclcpp::Subscription<tienkung_interfaces::msg::MotionReference>::SharedPtr motion_subscription_;
+  rclcpp::Subscription<tienkung_interfaces::msg::SuperMimicReference>::SharedPtr
+    supermimic_subscription_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscription_;
   rclcpp::Subscription<bodyctrl_msgs::msg::MotorStatusMsg>::SharedPtr leg_subscription_;
   rclcpp::Subscription<bodyctrl_msgs::msg::MotorStatusMsg>::SharedPtr arm_subscription_;
   rclcpp::Subscription<bodyctrl_msgs::msg::MotorStatusMsg>::SharedPtr head_subscription_;
