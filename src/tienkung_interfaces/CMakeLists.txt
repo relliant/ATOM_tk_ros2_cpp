@@ -8,6 +8,7 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ControlMode.msg"
   "msg/MotionReference.msg"
+  "msg/SuperMimicReference.msg"
   DEPENDENCIES std_msgs
 )
 

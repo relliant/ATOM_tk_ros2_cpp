@@ -1,0 +1,10 @@
+std_msgs/Header header
+bool valid
+bool gmr_pose_aligned
+bool segment_start
+float32[30] root_pos_w
+float32[40] root_quat_w
+float32[300] joint_pos
+float32[300] joint_vel
+float32[3] root_lin_vel_w
+float32[3] root_ang_vel_w
