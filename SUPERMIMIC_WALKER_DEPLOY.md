@@ -1,0 +1,101 @@
+# SuperMimic Walker (`S4_34k`, `730 → 30`) 真机部署与 PICO 遥操作指南
+
+本文档描述 `ATOM_tk_ros2_cpp` 中新增的 **SuperMimic Walker** 部署模式（`observation.mode: supermimic_rep_state`），独立于原有 Tienkung（20 维）与 ATOM Walker（1477 维），不破坏现有配置或启动入口。
+
+## 1. 默认策略契约
+
+- 基线：`baseline_s4_pdv2_34k_20261226`
+- ONNX：`baseline_s4_pdv2_34k_20261226.onnx`
+  - `ONNX SHA-256`: `7115a050b3a5392b5e19e05ae1c01271c39b3e1ab19b66b0b1021eb6843f0836`
+  - `actor.pt SHA-256`: `424fd75a8005d9122eaa9d03fd6ffcc80dc9564beb8ad4ed2c8a11b81ac38114`
+- 输入 `obs`: `(1, 730)` float32 = `70` 维 `rep_state` + `660` 维 `goal`
+  - `rep_state = [z(1), g_b(3), v_b(3), w_b(3), qj(30), vj(30)]`（原始关节角/速，无默认位偏移或速度缩放）
+  - `goal = [10 × (joint_pos(30), joint_vel(30)), 10 × rel_ori_rot6d(6)]`，帧偏移 `[0, 5, 10, 15, 20, 25, 30, 35, 40, 45]`（50 Hz）
+  - 四元数顺序统一为 `wxyz`；`rot6d` 取旋转矩阵前两列按行展平 `[R00, R01, R10, R11, R20, R21]`
+- 输出 `actions`: `(1, 30)` float32，`50 Hz`，`target = default_dof_pos + 0.5 * action`（`action_clip_enabled: false`，`torque_scale: 0.9`）
+- 全关节 **`PD-v2`**：`ankle_pd = [90.0, 5.5, 60.0, 4.2]`，其余增益与 ONNX metadata 完全一致并会在启动时 fail-closed 校验。
+- 头部策略：与 `walker_config.yaml` 保持一致，`head_indices: [13, 14, 15]` 仍保留在 30 维推理中，但 `blocked_action_indices: [13, 14, 15]` 将目标固定为默认位且 `RobotIo` 不发布头部命令。
+
+## 2. 真机 `z` 与 `v_b` 状态估计链路
+
+`bodyctrl_msgs/msg/Imu` 仅提供 `orientation`、`angular_velocity`、`linear_acceleration`、`euler`，不含骨盆高度 `z` 与机体系线速度 `v_b`。通过 `walker_supermimic_config.yaml` 的 `supermimic_estimator.mode` 配置：
+
+- `odometry`（推荐在具备稳定外部里程计/VIO/动捕时使用）：订阅 `odom_topic`（默认 `/state_estimator/odom`，`nav_msgs/msg/Odometry`），读取 `pose.pose.position.z + odom_z_offset_m` 与 `twist.twist.linear`（可设 `odom_velocity_in_world: true/false`）。超时（`odom_timeout_sec: 0.15`）时 fail-closed 返回 `valid=false`，FSM 安全退回 `STOP`。
+- `odometry_with_fk_fallback`（默认）：优先使用新鲜的 `odom_topic`；若无里程计或超时，自动回退到基于实机 30-DoF 腿部编码器与 IMU 的解析正向运动学（FK）支撑脚估计。
+- `fk_stance`：仅使用板载腿部编码器 + IMU 姿态/角速度，基于从 MJCF 提取的精确 6-DoF 腿部连杆与足底圆柱接触点（`[0.035±0.115, ±0.025, -0.057]`）计算最低接触点高度 `z` 与雅可比支撑脚速度 `v_b`（带双支撑平滑加权、低通滤波及边界限幅）。
+- `fixed_standing`：**仅限悬吊台架/dry-run 调试**，固定 `z=0.89, v_b=0`；生产节点默认拒绝启动。
+
+全部模式下均对 `z`（`[0.35, 1.25] m`）与 `v_b`（`±4.0 m/s`）做有限性与边界限幅。
+
+## 3. PICO 遥操作输入契约
+
+`tienkung_motion_source/supermimic_motion_source_node` 通过 `tienkung_interfaces/msg/SuperMimicReference`（50 Hz）向 C++ 节点发布未来 10 帧参考：
+
+- `source_mode: redis`（默认）：读取 `ATOM_Teleop` 发布的 Redis DB 15（`redis://127.0.0.1:6379/15`）：
+  - `action_body_walker`（36 维或 72 维）
+  - `gmr_pose_walker`（默认 `gmr_pose: true`，支持段对齐与 `"hold"` 暂停语义）
+  - `t_action`（启用 `wait_for_fresh: true` 启动残留帧过滤及 `stale_ticks: 25` ≈ 0.5 s 卡死保护）
+  - `motion_done_walker`
+  - **默认 `walk_assist: false`**：关闭步行辅助，保持自然迈步裸策略。
+  - 超时/断连/暂停/未就绪时自动回退到本地对称默认站立帧（`valid: false`），并在 C++ 运行时对齐当前机器人偏航角。
+- `source_mode: npz`：回放 SuperMimic 50 Hz `.npz` 动作文件用于安全联调。
+- `source_mode: stand`：仅输出本地站立帧。
+
+## 4. 编译与校验（目标机）
+
+```bash
+export ONNXRUNTIME_ROOT=/opt/onnxruntime
+source /opt/ros/humble/setup.bash
+colcon build --symlink-install \
+  --cmake-args -DONNXRUNTIME_ROOT=/opt/onnxruntime
+source install/setup.bash
+
+# 校验 ONNX 输入/输出、PD-v2 metadata 与 SHA-256
+python3 src/tienkung_bringup/check_supermimic_walker_policy.py \
+  /home/vega/lsy_ws/Humanoid/Teleoperation/supermimic/checkpoints/SuperMimic-GenCoord-Walker/sim2sim/baseline_s4_pdv2_34k_20261226.onnx \
+  --manifest src/tienkung_bringup/config/walker_supermimic_manifest.yaml
+```
+
+## 5. Dry-Run 启动步骤
+
+离线 `.npz` 动作源 dry-run（推荐先做）：
+
+```bash
+ros2 launch tienkung_bringup walker_supermimic_dry_run.launch.py \
+  policy_path:=/abs/path/to/baseline_s4_pdv2_34k_20261226.onnx \
+  source_mode:=npz \
+  motion_file:=/abs/path/to/clip.npz \
+  enable_runtime_log:=true
+```
+
+实时 PICO Redis 遥操作 dry-run（先确认 `ATOM_Teleop` 的 `walker-supermimic` / `teleop_supermimic.yaml` 已运行在 DB 15）：
+
+```bash
+ros2 launch tienkung_bringup walker_supermimic_dry_run.launch.py \
+  policy_path:=/abs/path/to/baseline_s4_pdv2_34k_20261226.onnx \
+  source_mode:=redis \
+  redis_url:=redis://127.0.0.1:6379/15 \
+  preview_steps:=5 \
+  gmr_pose:=true \
+  odom_topic:=/state_estimator/odom \
+  enable_runtime_log:=true
+```
+
+安全语义保持严格不变：
+- `STOP`：发布 `kp=0` 命令。
+- `ZERO`：发布真实 `PD-v2` 五次多项式归零命令（**会驱动机器人**）。
+- `POLICY`：dry-run 中仅执行推理与日志记录，不发布策略电机命令。
+
+## 6. 上电前必须逐项核对的标定与安全清单
+
+> [!CAUTION]
+> `walker_supermimic_config.yaml` 中的 `zero_pos_offset`、`zero_offset`、`motor_dir`、`ct_scale`、`ankle_transmission` 均为**占位值**，严禁未经实测标定直接上电执行 `ZERO` 或 `POLICY`！
+
+1. **逐关节零点与方向核对**：在吊架上以 `STOP` 监听反馈，确认 30 个关节的 `zero_pos_offset`、`zero_offset`、`motor_dir`（±1）与 MuJoCo 正方向定义完全一致（特别是双腿屈伸、左右肩横滚与髋横滚）。
+2. **电流-力矩比例 `ct_scale` 核对**：确认每个关节的 `ct_scale` 与实机电机型号及减速比一致。
+3. **踝关节并联传动 `ankle_transmission` 核对**：确认 `libfuncSPTrans.so.1.0.0` 与实机连杆尺寸及左右踝电机索引 `[4, 5, 10, 11]` 正逆解一致（先小角度手动验证 `motor_to_joint` / `joint_to_motor` 符号）。
+4. **IMU 安装方向与四元数契约核对**：确认 `/imu/status` 的 `orientation` (xyzw)、`euler` (rpy) 与 `angular_velocity` 坐标系为前-左-上（x前、y左、z上），且 `||orientation|| ≈ 1`。
+5. **状态估计话题核对**：确认 `/state_estimator/odom` 是否在线、频率 ≥ 50 Hz、`z` 相对地面高度（站立约 `0.89 m`）及 `twist.twist.linear` 坐标系（机体系 vs 世界系，对应 `odom_velocity_in_world`）。若暂用 `fk_stance`，先在地面静止站立验证估计 `z ≈ 0.89 m` 且 `||v_b|| < 0.05 m/s`。
+6. **头部驱动策略确认**：确认当前硬件无需主动控制头部（`blocked_action_indices: [13, 14, 15]`，不发头部命令），且 `/head/status` 在线状态符合 `require_head_status`。
+7. **急停与遥控器按键确认**：实测遥控器 `STOP` / `ZERO` / `POLICY` / `disable` 组合键及外部硬件急停。
+8. **PD-v2 增益首次上电保护**：`knee_pitch Kp=400, hip Kp=350, ankle_pd=[90, 5.5, 60, 4.2]` 较高，首次必须在吊架下以低限幅、有人看护急停的方式确认无震荡或方向反转。

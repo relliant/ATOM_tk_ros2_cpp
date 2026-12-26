@@ -8,7 +8,9 @@ install(DIRECTORY config launch
   PATTERN "__pycache__" EXCLUDE
   PATTERN "*.pyc" EXCLUDE
 )
-install(PROGRAMS check_walker_policy.py
+install(PROGRAMS
+  check_walker_policy.py
+  check_supermimic_walker_policy.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
