@@ -43,15 +43,21 @@
 
 ## 4. 编译与校验（目标机）
 
+> [!IMPORTANT]
+> **避免 Conda / Anaconda 污染 ROS 2 Humble**：编译和运行前请先 `conda deactivate`，确保 `/usr/bin/python3`（Python 3.10）排在 `PATH` 最前，否则 `tienkung_interfaces` 可能被编成非 3.10 扩展（触发 `UnsupportedTypeSupport`），或 C++ 节点链接到 Conda 旧版 `libstdc++.so.6`（报错 `GLIBCXX_3.4.30 not found`）。
+>
+> 使用 `source_mode:=redis` 时，ROS 2 系统 Python 3.10 需安装 Redis 客户端：`sudo apt install -y python3-redis`（或 `/usr/bin/python3 -m pip install redis`）。
+
 ```bash
+export PATH="/opt/ros/humble/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export ONNXRUNTIME_ROOT=/opt/onnxruntime
 source /opt/ros/humble/setup.bash
 colcon build --symlink-install \
-  --cmake-args -DONNXRUNTIME_ROOT=/opt/onnxruntime
+  --cmake-args -DONNXRUNTIME_ROOT=/opt/onnxruntime -DPython3_EXECUTABLE=/usr/bin/python3
 source install/setup.bash
 
 # 校验 ONNX 输入/输出、PD-v2 metadata 与 SHA-256
-python3 src/tienkung_bringup/check_supermimic_walker_policy.py \
+/usr/bin/python3 src/tienkung_bringup/check_supermimic_walker_policy.py \
   /home/vega/lsy_ws/Humanoid/Teleoperation/supermimic/checkpoints/SuperMimic-GenCoord-Walker/sim2sim/baseline_s4_pdv2_34k_20261226.onnx \
   --manifest src/tienkung_bringup/config/walker_supermimic_manifest.yaml
 ```
