@@ -105,7 +105,7 @@ ament_target_dependencies(dry_run_node rclcpp)
 add_executable(input_monitor_node src/input_monitor_main.cpp)
 target_link_libraries(input_monitor_node ${PROJECT_NAME}_core)
 ament_target_dependencies(input_monitor_node
-  rclcpp sensor_msgs bodyctrl_msgs tienkung_interfaces)
+  rclcpp nav_msgs sensor_msgs bodyctrl_msgs tienkung_interfaces)
 target_compile_options(input_monitor_node PRIVATE -Wall -Wextra -Wpedantic)
 
 install(TARGETS

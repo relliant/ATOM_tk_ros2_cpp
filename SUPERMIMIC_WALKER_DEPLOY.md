@@ -2,6 +2,146 @@
 
 本文档描述 `ATOM_tk_ros2_cpp` 中新增的 **SuperMimic Walker** 部署模式（`observation.mode: supermimic_rep_state`），独立于原有 Tienkung（20 维）与 ATOM Walker（1477 维），不破坏现有配置或启动入口。
 
+## 0. 快速上手：工控机从零拉代码到 Dry-Run 完整流程
+
+适用于 Ubuntu 22.04 x86-64 + ROS 2 Humble 真机工控机。示例工作目录为 `~/ws_walker`，按实际路径替换。
+
+### 0.1 拉取代码并同步权重与测试片段
+
+```bash
+mkdir -p ~/ws_walker/models ~/ws_walker/motions
+cd ~/ws_walker
+
+# 首次拉取（如已存在则改为 fetch + checkout walker-supermimic-s4 + pull）
+git clone --branch walker-supermimic-s4 git@github.com:relliant/ATOM_tk_ros2_cpp.git
+
+# 从开发机拷贝 S4_34k ONNX（28 MB）和一份 50 Hz 离线测试片段
+scp vega@100.105.135.118:/home/vega/lsy_ws/Humanoid/Teleoperation/supermimic/checkpoints/SuperMimic-GenCoord-Walker/sim2sim/baseline_s4_pdv2_34k_20261226.onnx \
+  ~/ws_walker/models/
+scp vega@100.105.135.118:/home/vega/lsy_ws/Humanoid/Teleoperation/datasets/bones_seed/walker/npz/Idle_Left_001__A017.npz \
+  ~/ws_walker/motions/
+
+# 校验 ONNX SHA-256（应为 7115a050b3a5392b5e19e05ae1c01271c39b3e1ab19b66b0b1021eb6843f0836）
+sha256sum ~/ws_walker/models/baseline_s4_pdv2_34k_20261226.onnx
+```
+
+### 0.2 检查系统依赖并隔离 Conda
+
+```bash
+# 系统依赖（缺项才需安装；source_mode:=redis 需要 python3-redis）
+sudo apt-get update && sudo apt-get install -y \
+  python3-redis python3-yaml python3-numpy python3-colcon-common-extensions \
+  libeigen3-dev libyaml-cpp-dev ros-humble-joy
+
+# 确认 ONNX Runtime C++ 已安装（若缺少可从开发机 scp /opt/onnxruntime）
+ls /opt/onnxruntime/include/onnxruntime_cxx_api.h /opt/onnxruntime/lib/libonnxruntime.so
+
+# 确认 ROS 2 系统 Python 3.10 可导入依赖
+/usr/bin/python3 -c "import redis, yaml, numpy; print('OK')"
+```
+
+### 0.3 纯净环境编译与 ONNX 契约校验
+
+```bash
+cd ~/ws_walker/ATOM_tk_ros2_cpp
+
+# 清除 Conda 路径，避免 Python 3.13 / 旧版 libstdc++ 污染 ROS 2 Humble
+export PATH="/opt/ros/humble/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export ONNXRUNTIME_ROOT=/opt/onnxruntime
+source /opt/ros/humble/setup.bash
+# 若 bodyctrl_msgs 在独立工作空间，取消下一行注释并填写实际路径：
+# source /path/to/bodyctrl_msgs/install/setup.bash
+
+colcon build --symlink-install \
+  --cmake-args -DONNXRUNTIME_ROOT=/opt/onnxruntime -DPython3_EXECUTABLE=/usr/bin/python3
+source install/setup.bash
+
+# 校验 ONNX 输入/输出、PD-v2 metadata 与 SHA-256
+/usr/bin/python3 src/tienkung_bringup/check_supermimic_walker_policy.py \
+  ~/ws_walker/models/baseline_s4_pdv2_34k_20261226.onnx \
+  --manifest src/tienkung_bringup/config/walker_supermimic_manifest.yaml
+```
+
+### 0.4 只读传感器与标定核对（吊架上，零命令输出）
+
+```bash
+# 确认硬件反馈与里程计话题在线（ros2 topic hz 每次只能传单个话题，按需分次检查）
+ros2 topic list | grep -E "leg|arm|waist|head|imu|sbus|odom"
+ros2 topic hz /leg/status
+ros2 topic hz /imu/status
+
+# 启动只读输入监控节点（复用 walker_supermimic_config.yaml 标定与并联踝传动，不发布电机命令）
+ros2 launch tienkung_bringup input_monitor.launch.py \
+  robot_config_path:="$PWD/install/tienkung_bringup/share/tienkung_bringup/config/walker_supermimic_config.yaml" \
+  print_hz:=2.0 verbose:=true
+```
+
+> [!NOTE]
+> 若真机未发布 `/state_estimator/odom`（`odom=0`），`walker_supermimic_config.yaml` 默认的 `odometry_with_fk_fallback` 会自动切换为 `fk_fallback`（基于板载腿部编码器 + IMU 估计骨盆高度 `z` 与速度 `v_b`），可在 `input_monitor` 的 `Estimator:` 行实时核对估计值。
+
+请对照[第 6 节上电前安全清单](#6-上电前必须逐项核对的标定与安全清单)逐项确认 30 关节零点/方向、并联踝符号、IMU 坐标系与遥控器按键解码后再进入下一步。
+
+### 0.5 第一阶段：离线 `.npz` Dry-Run
+
+```bash
+cd ~/ws_walker/ATOM_tk_ros2_cpp
+export PATH="/opt/ros/humble/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+source /opt/ros/humble/setup.bash
+# source /path/to/bodyctrl_msgs/install/setup.bash
+source install/setup.bash
+
+mkdir -p ~/ws_walker/dry_run_logs
+ros2 launch tienkung_bringup walker_supermimic_dry_run.launch.py \
+  policy_path:="$HOME/ws_walker/models/baseline_s4_pdv2_34k_20261226.onnx" \
+  source_mode:=npz \
+  motion_file:="$HOME/ws_walker/motions/Idle_Left_001__A017.npz" \
+  odom_topic:=/state_estimator/odom \
+  enable_runtime_log:=true \
+  log_dir:="$HOME/ws_walker/dry_run_logs"
+```
+
+### 0.6 第二阶段：实时 PICO Redis Dry-Run
+
+在 PICO 发布端主机确认 Redis DB 15 与 XRoboToolkit PC Service 正常并启动发布器：
+
+```bash
+redis-cli -h 127.0.0.1 -p 6379 -n 15 PING
+cd ~/lsy_ws/Humanoid/Teleoperation/ATOM_Teleop && source .venv/bin/activate
+bash scripts/teleop.sh walker-supermimic --actual-human-height 1.70
+```
+
+若 PICO 发布机与工控机分离，先在工控机建 SSH 隧道将发布机 Redis 映射到本地 `16379`（同机则直接使用 `6379`）：
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:16379:127.0.0.1:6379 <pico_user>@<pico_host_ip>
+redis-cli -h 127.0.0.1 -p 16379 -n 15 PING
+```
+
+在工控机启动实时 Redis Dry-Run：
+
+```bash
+cd ~/ws_walker/ATOM_tk_ros2_cpp
+export PATH="/opt/ros/humble/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+source /opt/ros/humble/setup.bash
+# source /path/to/bodyctrl_msgs/install/setup.bash
+source install/setup.bash
+
+ros2 launch tienkung_bringup walker_supermimic_dry_run.launch.py \
+  policy_path:="$HOME/ws_walker/models/baseline_s4_pdv2_34k_20261226.onnx" \
+  source_mode:=redis \
+  redis_url:=redis://127.0.0.1:16379/15 \
+  preview_steps:=5 \
+  gmr_pose:=true \
+  odom_topic:=/state_estimator/odom \
+  enable_runtime_log:=true \
+  log_dir:="$HOME/ws_walker/dry_run_logs"
+```
+
+> [!CAUTION]
+> Dry-Run 中 `STOP` 发布 `kp=0`，`POLICY` 仅推理记录不发策略命令，但切到 **`ZERO` 会发布真实 `PD-v2` 五次多项式归零命令并驱动机器人**。务必在完成标定核对、机器人悬吊且有人握持急停开关后再触发 `ZERO`。
+
+---
+
 ## 1. 默认策略契约
 
 - 基线：`baseline_s4_pdv2_34k_20261226`
