@@ -442,3 +442,30 @@ TEST(SuperMimic, PolicyRuntimeOnnxMetadataAndFsm)
     1.2, state, joy, 0.89F, Eigen::Vector3f::Zero(), ref, false, true, false);
   EXPECT_EQ(s_stop.mode, tk::ControlMode::Stop);
 }
+
+TEST(SuperMimic, StopButtonPriorityAndStopKdScale)
+{
+  // 12-axis SBUS: C (axes[10]=1) must take priority over D (axes[11]=1) and A (axes[8]=1).
+  std::vector<float> sbus_axes(12, 0.0F);
+  sbus_axes[8] = 1.0F;   // A -> POLICY
+  sbus_axes[10] = 1.0F;  // C -> STOP
+  sbus_axes[11] = 1.0F;  // D -> ZERO
+  const auto cmd_sbus = tk::decode_joy_message(sbus_axes, {});
+  ASSERT_TRUE(cmd_sbus.requested_mode.has_value());
+  EXPECT_EQ(*cmd_sbus.requested_mode, tk::ControlMode::Stop);
+
+  // Gamepad fallback: buttons[3] (STOP) must take priority over buttons[2] (ZERO) and buttons[0].
+  std::vector<float> pad_axes(6, 0.0F);
+  std::vector<int> pad_buttons(8, 0);
+  pad_buttons[0] = 1;
+  pad_buttons[2] = 1;
+  pad_buttons[3] = 1;
+  const auto cmd_pad = tk::decode_joy_message(pad_axes, pad_buttons);
+  ASSERT_TRUE(cmd_pad.requested_mode.has_value());
+  EXPECT_EQ(*cmd_pad.requested_mode, tk::ControlMode::Stop);
+
+  const auto sm_cfg = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  EXPECT_FLOAT_EQ(sm_cfg.stop_kd_scale, 0.25F);
+  const auto legacy_cfg = tk::load_robot_config(TEST_ROBOT_CONFIG_PATH);
+  EXPECT_FLOAT_EQ(legacy_cfg.stop_kd_scale, 1.0F);
+}

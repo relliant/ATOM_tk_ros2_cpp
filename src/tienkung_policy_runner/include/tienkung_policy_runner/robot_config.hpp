@@ -62,6 +62,7 @@ struct RobotConfig {
   float clip_actions{};
   bool action_clip_enabled{true};
   float torque_scale{1.0F};
+  float stop_kd_scale{1.0F};
   float standing_height_m{0.89F};
   std::vector<float> joint_kp;
   std::vector<float> joint_kd;

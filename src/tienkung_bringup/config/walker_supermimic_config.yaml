@@ -136,6 +136,9 @@ action_scale: 0.5
 action_clip_enabled: false
 clip_actions: 5.0
 torque_scale: 0.9
+# Scale joint_kd_p when in STOP mode (kp=0) so PD-v2's high Kd (e.g. 22 -> 5.5 on
+# hips/knees) softens noticeably while still providing gentle damping against hard falls.
+stop_kd_scale: 0.25
 
 # Exact full-body PD-v2 gains embedded in baseline_s4_pdv2_34k_20261226.onnx
 # (ankle_pd = [90.0, 5.5, 60.0, 4.2]).

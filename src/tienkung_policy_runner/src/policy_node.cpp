@@ -447,8 +447,10 @@ private:
     if (publish) {
       const Eigen::VectorXf effective_kp = step.mode == ControlMode::Stop ?
         Eigen::VectorXf::Zero(kp_.size()) : kp_;
+      const Eigen::VectorXf effective_kd = step.mode == ControlMode::Stop ?
+        (kd_ * config_.stop_kd_scale).eval() : kd_;
       publish_robot_command(robot_io_->build_command(
-        step.target_position, effective_kp, kd_, Eigen::VectorXf(), Eigen::VectorXf(),
+        step.target_position, effective_kp, effective_kd, Eigen::VectorXf(), Eigen::VectorXf(),
         step.fixed_arm_target_position));
     }
 

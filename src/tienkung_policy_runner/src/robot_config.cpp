@@ -173,6 +173,14 @@ RobotConfig load_robot_config(const std::string & path)
   }
   config.joint_kp = required_vector<float>(root, "joint_kp_p", config.motor_num);
   config.joint_kd = required_vector<float>(root, "joint_kd_p", config.motor_num);
+  if (root["stop_kd_scale"]) {
+    config.stop_kd_scale = root["stop_kd_scale"].as<float>();
+  }
+  if (!std::isfinite(config.stop_kd_scale) ||
+    config.stop_kd_scale < 0.0F || config.stop_kd_scale > 1.0F)
+  {
+    throw std::runtime_error("stop_kd_scale must be finite and within [0.0, 1.0]");
+  }
   config.zero_pos_offset = required_vector<float>(root, "zero_pos_offset", config.motor_num);
   config.zero_offset = required_vector<float>(root, "zero_offset", config.motor_num);
   config.motor_dir = required_vector<float>(root, "motor_dir", config.motor_num);

@@ -62,10 +62,10 @@ JoystickCommand decode_joy_message(
     const float e = axes[4];
     const float g = axes[5];
     command.disable = e == 1.0F && axes[9] == 1.0F;
-    if (d == 1.0F) {
-      command.requested_mode = ControlMode::Zero;
-    } else if (c == 1.0F) {
+    if (c == 1.0F) {
       command.requested_mode = ControlMode::Stop;
+    } else if (d == 1.0F) {
+      command.requested_mode = ControlMode::Zero;
     } else if (a == 1.0F && g == 0.0F) {
       command.requested_mode = ControlMode::Policy;
     }
@@ -74,10 +74,10 @@ JoystickCommand decode_joy_message(
     command.yaw_speed_command = axes[0] * -0.4F;
   } else if (axes.size() >= 5 && buttons.size() >= 8) {
     command.disable = buttons[4] != 0 && buttons[1] != 0;
-    if (buttons[2] != 0) {
-      command.requested_mode = ControlMode::Zero;
-    } else if (buttons[3] != 0) {
+    if (buttons[3] != 0) {
       command.requested_mode = ControlMode::Stop;
+    } else if (buttons[2] != 0) {
+      command.requested_mode = ControlMode::Zero;
     } else if (buttons[0] != 0 && buttons[6] == 0) {
       command.requested_mode = ControlMode::Policy;
     }
