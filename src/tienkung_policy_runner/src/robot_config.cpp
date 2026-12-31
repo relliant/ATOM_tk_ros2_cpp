@@ -198,10 +198,31 @@ RobotConfig load_robot_config(const std::string & path)
     required<std::vector<int>>(transmission, "joint_indices");
   config.ankle_transmission.require_native = transmission["require_native"] ?
     transmission["require_native"].as<bool>() : true;
+  config.ankle_transmission.pd_conversion = transmission["pd_conversion"] ?
+    transmission["pd_conversion"].as<std::string>() : std::string("none");
+  config.ankle_transmission.motor_kp_scale = transmission["motor_kp_scale"] ?
+    transmission["motor_kp_scale"].as<float>() : 1.0F;
+  config.ankle_transmission.motor_kd_scale = transmission["motor_kd_scale"] ?
+    transmission["motor_kd_scale"].as<float>() : 1.0F;
   if (config.ankle_transmission.kind == "native_funcsptrans" &&
     !config.ankle_transmission.require_native)
   {
     throw std::runtime_error("native_funcsptrans must be fail-closed with require_native=true");
+  }
+  if (config.ankle_transmission.pd_conversion != "none" &&
+    config.ankle_transmission.pd_conversion != "pitch_matched_symmetric")
+  {
+    throw std::runtime_error(
+            "Unsupported ankle_transmission.pd_conversion: " +
+            config.ankle_transmission.pd_conversion);
+  }
+  if (!std::isfinite(config.ankle_transmission.motor_kp_scale) ||
+    !(config.ankle_transmission.motor_kp_scale > 0.0F) ||
+    !std::isfinite(config.ankle_transmission.motor_kd_scale) ||
+    !(config.ankle_transmission.motor_kd_scale > 0.0F))
+  {
+    throw std::runtime_error(
+            "ankle_transmission motor_kp_scale and motor_kd_scale must be finite and positive");
   }
 
   const auto waist = root["waist_command"];
@@ -366,6 +387,13 @@ RobotConfig load_robot_config(const std::string & path)
     config.ankle_transmission.motor_indices.size() != 4)
   {
     throw std::runtime_error("native_funcsptrans requires exactly four ankle indices");
+  }
+  if (config.ankle_transmission.pd_conversion == "pitch_matched_symmetric" &&
+    (config.ankle_transmission.motor_indices.empty() ||
+    (config.ankle_transmission.motor_indices.size() % 2 != 0)))
+  {
+    throw std::runtime_error(
+            "pitch_matched_symmetric ankle PD conversion requires paired ankle indices");
   }
 
   std::set<std::string> joint_names(

@@ -25,6 +25,9 @@ struct AnkleTransmissionConfig {
   std::vector<int> motor_indices;
   std::vector<int> joint_indices;
   bool require_native{true};
+  std::string pd_conversion{"none"};
+  float motor_kp_scale{1.0F};
+  float motor_kd_scale{1.0F};
 };
 
 struct WaistCommandConfig {

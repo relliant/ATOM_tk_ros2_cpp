@@ -469,3 +469,53 @@ TEST(SuperMimic, StopButtonPriorityAndStopKdScale)
   const auto legacy_cfg = tk::load_robot_config(TEST_ROBOT_CONFIG_PATH);
   EXPECT_FLOAT_EQ(legacy_cfg.stop_kd_scale, 1.0F);
 }
+
+TEST(SuperMimic, ParallelAnklePdConversionAndLegacyDefault)
+{
+  auto sm_cfg = tk::load_robot_config(TEST_SUPERMIMIC_CONFIG_PATH);
+  EXPECT_FLOAT_EQ(sm_cfg.supermimic_estimator.fk_velocity_alpha, 0.25F);
+  EXPECT_EQ(sm_cfg.ankle_transmission.pd_conversion, "pitch_matched_symmetric");
+  EXPECT_FLOAT_EQ(sm_cfg.ankle_transmission.motor_kp_scale, 1.0F);
+  EXPECT_FLOAT_EQ(sm_cfg.ankle_transmission.motor_kd_scale, 1.0F);
+
+  const auto legacy_cfg = tk::load_robot_config(TEST_ROBOT_CONFIG_PATH);
+  EXPECT_EQ(legacy_cfg.ankle_transmission.pd_conversion, "none");
+
+  tk::RobotIo io(sm_cfg);
+  const Eigen::VectorXf q = Eigen::Map<const Eigen::VectorXf>(
+    sm_cfg.default_dof_pos.data(), sm_cfg.default_dof_pos.size());
+  const Eigen::VectorXf kp = Eigen::Map<const Eigen::VectorXf>(
+    sm_cfg.joint_kp.data(), sm_cfg.joint_kp.size());
+  const Eigen::VectorXf kd = Eigen::Map<const Eigen::VectorXf>(
+    sm_cfg.joint_kd.data(), sm_cfg.joint_kd.size());
+
+  const auto cmd = io.build_command(q, kp, kd);
+  ASSERT_EQ(cmd.leg.size(), 12U);
+  // Knee (idx 3, CAN 54) stays untouched at joint-space PD-v2 (400 / 22).
+  EXPECT_EQ(cmd.leg[3].can_id, 54);
+  EXPECT_FLOAT_EQ(cmd.leg[3].kp, 400.0F);
+  EXPECT_FLOAT_EQ(cmd.leg[3].kd, 22.0F);
+  // Parallel ankle motors (CAN 55/56, 65/66) receive symmetric pitch-matched motor PD (45 / 2.75).
+  for (const std::size_t idx : {4U, 5U, 10U, 11U}) {
+    EXPECT_FLOAT_EQ(cmd.leg[idx].kp, 45.0F);
+    EXPECT_FLOAT_EQ(cmd.leg[idx].kd, 2.75F);
+  }
+
+  // STOP mode (kp=0, kd scaled by stop_kd_scale=0.25) keeps symmetric softened ankle damping.
+  const auto stop_cmd = io.build_command(
+    q, Eigen::VectorXf::Zero(30), kd * sm_cfg.stop_kd_scale);
+  for (const std::size_t idx : {4U, 5U, 10U, 11U}) {
+    EXPECT_FLOAT_EQ(stop_cmd.leg[idx].kp, 0.0F);
+    EXPECT_FLOAT_EQ(stop_cmd.leg[idx].kd, 0.6875F);
+  }
+
+  // Optional hardware fine-tuning scales work without breaking ONNX joint_kp_p validation.
+  sm_cfg.ankle_transmission.motor_kp_scale = 0.8F;
+  sm_cfg.ankle_transmission.motor_kd_scale = 1.1F;
+  tk::RobotIo scaled_io(sm_cfg);
+  const auto scaled_cmd = scaled_io.build_command(q, kp, kd);
+  for (const std::size_t idx : {4U, 5U, 10U, 11U}) {
+    EXPECT_FLOAT_EQ(scaled_cmd.leg[idx].kp, 36.0F);
+    EXPECT_NEAR(scaled_cmd.leg[idx].kd, 3.025F, 1.0e-5F);
+  }
+}

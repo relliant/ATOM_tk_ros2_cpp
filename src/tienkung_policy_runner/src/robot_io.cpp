@@ -215,13 +215,34 @@ RobotCommand RobotIo::build_command(
   const auto calibrated = calibration_.convert_command(
     motor_space.position, motor_space.velocity, motor_space.torque, zero_count_);
 
+  Eigen::VectorXf motor_kp = kp;
+  Eigen::VectorXf motor_kd = kd;
+  if (config_.ankle_transmission.pd_conversion == "pitch_matched_symmetric") {
+    const auto & motor_indices = config_.ankle_transmission.motor_indices;
+    const auto & joint_indices = config_.ankle_transmission.joint_indices;
+    // For funcSPTrans parallel ankles, J = [[1, +-a], [1, -+a]], so equal motor gains
+    // k_m = 0.5 * k_pitch produce exact pitch stiffness/damping (2 * k_m = k_pitch)
+    // and zero pitch-roll cross-coupling across the full pitch range.
+    for (std::size_t pair = 0; pair + 1 < motor_indices.size(); pair += 2) {
+      const auto j_pitch = static_cast<Eigen::Index>(joint_indices[pair]);
+      const auto m0 = static_cast<Eigen::Index>(motor_indices[pair]);
+      const auto m1 = static_cast<Eigen::Index>(motor_indices[pair + 1]);
+      const float kp_sym = 0.5F * kp[j_pitch] * config_.ankle_transmission.motor_kp_scale;
+      const float kd_sym = 0.5F * kd[j_pitch] * config_.ankle_transmission.motor_kd_scale;
+      motor_kp[m0] = kp_sym;
+      motor_kp[m1] = kp_sym;
+      motor_kd[m0] = kd_sym;
+      motor_kd[m1] = kd_sym;
+    }
+  }
+
   auto build_group = [&](const std::vector<int> & indices) {
       std::vector<MotorCommand> result;
       result.reserve(indices.size());
       for (const int raw_index : indices) {
         const auto index = static_cast<Eigen::Index>(raw_index);
         result.push_back({
-          config_.can_id_by_index[raw_index], kp[index], kd[index],
+          config_.can_id_by_index[raw_index], motor_kp[index], motor_kd[index],
           calibrated.position[index], calibrated.velocity[index], calibrated.torque[index]});
       }
       return result;

@@ -39,8 +39,7 @@ supermimic_estimator:
   z_max_m: 1.25
   max_abs_vel_mps: 4.0
   fk_height_alpha: 0.35
-  # Keep EMA lag <7 ms at 50 Hz; 0.25 (~40 ms lag) excited a 3.1 Hz ankle limit cycle on hardware.
-  fk_velocity_alpha: 0.75
+  fk_velocity_alpha: 0.25
   double_support_dz_m: 0.02
   allow_fixed_standing_in_production: false
 
@@ -173,6 +172,11 @@ ankle_transmission:
   motor_indices: [4, 5, 10, 11]
   joint_indices: [4, 5, 10, 11]
   require_native: true
+  # Convert joint-space ankle PD-v2 (pitch=90/5.5, roll=60/4.2) into symmetric parallel-motor PD
+  # (45/2.75 per motor) so J^T diag(k,k) J = diag(90, 39.6..58.5) with zero pitch-roll coupling.
+  pd_conversion: pitch_matched_symmetric
+  motor_kp_scale: 1.0
+  motor_kd_scale: 1.0
 
 waist_command:
   position: 0.0
